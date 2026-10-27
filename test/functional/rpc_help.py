@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2018-2022 The Bitcoin Core developers
+# Copyright (c) 2018-present The Bitcoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test RPC help output."""
@@ -8,13 +8,14 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 from collections import defaultdict
+import json
 import os
 import re
 
 
 def parse_string(s):
-    assert s[0] == '"'
-    assert s[-1] == '"'
+    assert_equal(s[0], '"')
+    assert_equal(s[-1], '"')
     return s[1:-1]
 
 def process_mapping(fname):
@@ -22,7 +23,7 @@ def process_mapping(fname):
     cmds = []
     string_params = []
     in_rpcs = False
-    with open(fname, "r", encoding="utf8") as f:
+    with open(fname, "r") as f:
         for line in f:
             line = line.rstrip()
             if not in_rpcs:
@@ -153,9 +154,17 @@ class HelpRpcTest(BitcoinTestFramework):
         os.mkdir(dump_dir)
         calls = [line.split(' ', 1)[0] for line in self.nodes[0].help().splitlines() if line and not line.startswith('==')]
         for call in calls:
-            with open(os.path.join(dump_dir, call), 'w', encoding='utf-8') as f:
+            help_text = self.nodes[0].help(call)
+            with open(os.path.join(dump_dir, call), 'w') as f:
                 # Make sure the node can generate the help at runtime without crashing
-                f.write(self.nodes[0].help(call))
+                f.write(help_text)
+            # Make sure any curl examples have a JSON-RPC payload that is valid JSON
+            for match in re.finditer(r"--data-binary '(.*)' -H", help_text):
+                payload = match.group(1)
+                try:
+                    json.loads(payload)
+                except json.JSONDecodeError as e:
+                    raise AssertionError(f"HelpExampleRpc for '{call}' is not valid JSON: {payload!r}\n{e}")
 
     def wallet_help(self):
         assert 'getnewaddress ( "label" "address_type" )' in self.nodes[0].help('getnewaddress')

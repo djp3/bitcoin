@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2025 The Bitcoin Core developers
+# Copyright (c) 2025-present The Bitcoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test mining on an alternate mainnet
@@ -44,7 +44,7 @@ class MiningMainnetTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
         self.setup_clean_chain = True
-        self.chain = "" # main
+        self.chain = "main"
 
     def add_options(self, parser):
         parser.add_argument(
@@ -83,7 +83,7 @@ class MiningMainnetTest(BitcoinTestFramework):
         path = os.path.join(os.path.dirname(os.path.realpath(__file__)), self.options.datafile)
         prev_hash = node.getbestblockhash()
         blocks = None
-        with open(path, encoding='utf-8') as f:
+        with open(path) as f:
             blocks = json.load(f)
             n_blocks = len(blocks['timestamps'])
             assert_equal(n_blocks, 2016)
@@ -96,6 +96,7 @@ class MiningMainnetTest(BitcoinTestFramework):
 
         self.log.info("Check difficulty adjustment with getmininginfo")
         mining_info = node.getmininginfo()
+        assert_equal(mining_info['bestblockhash'], prev_hash)
         assert_equal(mining_info['difficulty'], 1)
         assert_equal(mining_info['bits'], nbits_str(DIFF_1_N_BITS))
         assert_equal(mining_info['target'], target_str(DIFF_1_TARGET))

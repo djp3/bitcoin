@@ -56,15 +56,12 @@ class HeadersSyncTest(BitcoinTestFramework):
             p.send_and_ping(new_block_announcement)
 
     def assert_single_getheaders_recipient(self, peers):
-        count = 0
-        receiving_peer = None
-        for p in peers:
+        def getheaders_recipients():
             with p2p_lock:
-                if "getheaders" in p.last_message:
-                    count += 1
-                    receiving_peer = p
-        assert_equal(count, 1)
-        return receiving_peer
+                return [p for p in peers if "getheaders" in p.last_message]
+
+        self.wait_until(lambda: len(getheaders_recipients()) == 1)
+        return getheaders_recipients()[0]
 
     def test_initial_headers_sync(self):
         self.log.info("Test initial headers sync")
@@ -153,9 +150,9 @@ class HeadersSyncTest(BitcoinTestFramework):
         with self.nodes[0].assert_debug_log(["Timeout downloading headers, disconnecting peer=0"]):
             self.trigger_headers_timeout()
 
-        self.log.info("Check that stalling peer1 is disconnected")
-        peer1.wait_for_disconnect()
-        assert_equal(self.nodes[0].num_test_p2p_connections(), 1)
+            self.log.info("Check that stalling peer1 is disconnected")
+            peer1.wait_for_disconnect()
+            assert_equal(self.nodes[0].num_test_p2p_connections(), 1)
 
         self.log.info("Check that peer2 receives a getheaders request")
         peer2.wait_for_getheaders(block_hash=int(self.nodes[0].getbestblockhash(), 16))
@@ -169,9 +166,9 @@ class HeadersSyncTest(BitcoinTestFramework):
         with self.nodes[0].assert_debug_log(["Timeout downloading headers from noban peer, not disconnecting peer=0"]):
             self.trigger_headers_timeout()
 
-        self.log.info("Check that noban peer1 is not disconnected")
-        peer1.sync_with_ping()
-        assert_equal(self.nodes[0].num_test_p2p_connections(), 2)
+            self.log.info("Check that noban peer1 is not disconnected")
+            peer1.sync_with_ping()
+            assert_equal(self.nodes[0].num_test_p2p_connections(), 2)
 
         self.log.info("Check that exactly 1 of {peer1, peer2} receives a getheaders")
         self.assert_single_getheaders_recipient([peer1, peer2])
