@@ -38,7 +38,6 @@
 #include <utility>
 #include <vector>
 
-using util::ReplaceAll;
 using util::SplitString;
 using util::ToString;
 
@@ -70,6 +69,17 @@ constexpr int MAX_LINE_LENGTH = 100000;
 constexpr int MAX_LINE_COUNT = 1000;
 /** Timeout for socket operations */
 constexpr auto SOCKET_SEND_TIMEOUT = 10s;
+constexpr std::string_view PRIVATE_KEY_NEW{"NEW:ED25519-V3"};
+constexpr std::string_view PRIVATE_KEY_PREFIX{"ED25519-V3:"};
+
+/** Whether the value requests a new Ed25519 v3 key or has the expected key format */
+static bool IsWellFormedPrivateKey(std::string_view key)
+{
+    if (key == PRIVATE_KEY_NEW) return true;
+    if (!key.starts_with(PRIVATE_KEY_PREFIX)) return false;
+    const auto decoded{DecodeBase64(key.substr(PRIVATE_KEY_PREFIX.size()))};
+    return decoded && decoded->size() == 64; // A 32-byte secret scalar followed by a 32-byte PRF secret
+}
 
 /****** Low-level TorControlConnection ********/
 
@@ -83,7 +93,7 @@ TorControlConnection::~TorControlConnection()
     Disconnect();
 }
 
-bool TorControlConnection::Connect(const std::string& tor_control_center)
+bool TorControlConnection::Connect(const std::string& tor_control_center, bool tor_control_configured)
 {
     if (m_sock) {
         Disconnect();
@@ -95,9 +105,13 @@ bool TorControlConnection::Connect(const std::string& tor_control_center)
         return false;
     }
 
-    m_sock = ConnectDirectly(control_service.value(), /*manual_connection=*/true);
+    m_sock = ConnectDirectly(control_service.value(), /*manual_connection=*/false);
     if (!m_sock) {
-        LogWarning("tor: Error connecting to address %s", tor_control_center);
+        if (tor_control_configured) {
+            LogWarnThenDebug(BCLog::TOR, "Error connecting to Tor control port %s", tor_control_center);
+        } else {
+            LogDebug(BCLog::TOR, "Error connecting to Tor control port %s", tor_control_center);
+        }
         return false;
     }
 
@@ -282,7 +296,7 @@ std::map<std::string,std::string> ParseTorReplyMapping(const std::string &s)
             if (ptr == s.size()) // unexpected end of line
                 return std::map<std::string,std::string>();
             ++ptr; // skip closing '"'
-            /**
+            /*
              * Unescape value. Per https://spec.torproject.org/control-spec section 2.1.1:
              *
              *   For future-proofing, controller implementers MAY use the following
@@ -348,8 +362,9 @@ std::map<std::string,std::string> ParseTorReplyMapping(const std::string &s)
     return mapping;
 }
 
-TorController::TorController(const std::string& tor_control_center, const CService& target)
+TorController::TorController(const std::string& tor_control_center, const CService& target, bool tor_control_configured)
     : m_tor_control_center(tor_control_center),
+      m_tor_control_configured(tor_control_configured),
       m_conn(m_interrupt),
       m_reconnect(true),
       m_reconnect_timeout(RECONNECT_TIMEOUT_START),
@@ -392,7 +407,7 @@ void TorController::ThreadControl()
 
     while (!m_interrupt) {
         LogDebug(BCLog::TOR, "Attempting to connect to Tor control port %s", m_tor_control_center);
-        if (m_conn.Connect(m_tor_control_center)) {
+        if (m_conn.Connect(m_tor_control_center, m_tor_control_configured)) {
             connected_cb(m_conn);
             while (!m_interrupt) {
                 if (!m_conn.WaitForData(std::chrono::seconds(1))) {
@@ -402,8 +417,6 @@ void TorController::ThreadControl()
                 }
                 if (!m_conn.ReceiveAndProcess()) break;
             }
-        } else {
-            LogWarning("tor: Initiating connection to Tor control port %s failed", m_tor_control_center);
         }
         disconnected_cb(m_conn);
     }
@@ -495,23 +508,36 @@ void TorController::add_onion_cb(TorControlConnection& _conn, const TorControlRe
 {
     if (reply.code == TOR_REPLY_OK) {
         LogDebug(BCLog::TOR, "ADD_ONION successful (PoW defenses %s)", pow_was_enabled ? "enabled" : "disabled");
+        std::string service_id;
+        std::string private_key;
         for (const std::string &s : reply.lines) {
             std::map<std::string,std::string> m = ParseTorReplyMapping(s);
             std::map<std::string,std::string>::iterator i;
             if ((i = m.find("ServiceID")) != m.end())
-                m_service_id = i->second;
-            if ((i = m.find("PrivateKey")) != m.end())
-                m_private_key = i->second;
+                service_id = i->second;
+            if ((i = m.find("PrivateKey")) != m.end()) {
+                if (!IsWellFormedPrivateKey(i->second)) { // Never adopt or cache such a key
+                    LogWarning("tor: ADD_ONION returned a malformed private key");
+                    return;
+                }
+                private_key = i->second;
+            }
         }
-        if (m_service_id.empty()) {
+        if (service_id.empty()) {
             LogWarning("tor: Error parsing ADD_ONION parameters:");
             for (const std::string &s : reply.lines) {
                 LogWarning("    %s", SanitizeString(s));
             }
             return;
         }
-        m_service = LookupNumeric(std::string(m_service_id+".onion"), Params().GetDefaultPort());
-        LogInfo("Got tor service ID %s, advertising service %s", m_service_id, m_service.ToStringAddrPort());
+        const auto service{LookupNumeric(service_id + ".onion", Params().GetDefaultPort())};
+        if (!service.IsTor()) {
+            LogWarning("tor: ADD_ONION returned an invalid service ID");
+            return;
+        }
+        if (!private_key.empty()) m_private_key = std::move(private_key);
+        m_service = service;
+        LogInfo("Got tor service ID %s, advertising service %s", service_id, m_service.ToStringAddrPort());
         if (WriteBinaryFile(GetPrivateKeyFile(), m_private_key)) {
             LogDebug(BCLog::TOR, "Cached service private key to %s", fs::PathToString(GetPrivateKeyFile()));
         } else {
@@ -545,7 +571,11 @@ void TorController::auth_cb(TorControlConnection& _conn, const TorControlReply& 
 
         // Finally - now create the service
         if (m_private_key.empty()) { // No private key, generate one
-            m_private_key = "NEW:ED25519-V3"; // Explicitly request key type - see issue #9214
+            m_private_key = PRIVATE_KEY_NEW; // Explicitly request key type - see issue #9214
+        } else if (!IsWellFormedPrivateKey(m_private_key)) {
+            // add_onion_cb() never adopts such a key, so it can only come from the cache file
+            LogWarning("tor: Refusing to use cached private key %s because it is malformed; remove the file to generate a new key", fs::PathToString(GetPrivateKeyFile()));
+            return;
         }
         // Request onion service, redirect port.
         _conn.Command(MakeAddOnionCmd(m_private_key, m_target.ToStringAddrPort(), /*enable_pow=*/true),
@@ -658,14 +688,14 @@ void TorController::protocolinfo_cb(TorControlConnection& _conn, const TorContro
         // Prefer NULL, otherwise SAFECOOKIE. If a password is provided, use HASHEDPASSWORD
         /* Authentication:
          *   cookie:   hex-encoded ~/.tor/control_auth_cookie
-         *   password: "password"
+         *   password: hex-encoded password
          */
         std::string torpassword = gArgs.GetArg("-torpassword", "");
         if (!torpassword.empty()) {
             if (methods.contains("HASHEDPASSWORD")) {
                 LogDebug(BCLog::TOR, "Using HASHEDPASSWORD authentication");
-                ReplaceAll(torpassword, "\"", "\\\"");
-                _conn.Command("AUTHENTICATE \"" + torpassword + "\"", std::bind_front(&TorController::auth_cb, this));
+                // Send the password hex-encoded rather than as a QuotedString, so it never needs escaping.
+                _conn.Command("AUTHENTICATE " + HexStr(torpassword), std::bind_front(&TorController::auth_cb, this));
             } else {
                 LogWarning("tor: Password provided with -torpassword, but HASHEDPASSWORD authentication is not available");
             }
@@ -710,8 +740,11 @@ void TorController::connected_cb(TorControlConnection& _conn)
 void TorController::disconnected_cb(TorControlConnection& _conn)
 {
     // Stop advertising service when disconnected
-    if (m_service.IsValid())
+    if (m_service.IsValid()) {
         RemoveLocal(m_service);
+        // Losing the service is expected on shutdown
+        if (m_reconnect) LogInfo("Lost connection to Tor control port, no longer advertising service %s", m_service.ToStringAddrPort());
+    }
     m_service = CService();
     if (!m_reconnect)
         return;

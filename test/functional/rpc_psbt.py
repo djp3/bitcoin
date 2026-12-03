@@ -66,6 +66,7 @@ from test_framework.util import (
     bitflipper
 )
 from test_framework.wallet_util import (
+    WalletUnlock,
     calculate_input_weight,
     generate_keypair,
     get_generate_key,
@@ -236,6 +237,33 @@ class PSBTTest(BitcoinTestFramework):
         assert txid2 in mempool
 
         wallet.unloadwallet()
+
+    def test_walletprocesspsbt_encrypted(self):
+        self.log.info("Test walletprocesspsbt with an encrypted wallet")
+
+        # Create and fund an encrypted wallet
+        self.nodes[0].createwallet("encrypted", passphrase=self.default_wallet_pass)
+        encrypted_wallet = self.nodes[0].get_wallet_rpc("encrypted")
+        # Need to get a handle for the default wallet since we'll have multiple wallets loaded during this test.
+        def_wallet = self.nodes[0].get_wallet_rpc(self.default_wallet_name)
+        def_wallet.sendtoaddress(encrypted_wallet.getnewaddress(), 1)
+        self.generate(self.nodes[0], 1)
+
+        self.log.info("- Does not work when sign = true (default) and the wallet is locked.")
+        encrypted_wallet_psbt = encrypted_wallet.walletcreatefundedpsbt([], {self.nodes[2].getnewaddress():0.9})['psbt']
+        assert_raises_rpc_error(-13, "Please enter the wallet passphrase with walletpassphrase first", encrypted_wallet.walletprocesspsbt, encrypted_wallet_psbt)
+        self.log.info("- Works when sign = false and the wallet is locked.")
+        processed = encrypted_wallet.walletprocesspsbt(psbt=encrypted_wallet_psbt, sign=False)
+        assert_equal(processed['complete'], False)
+
+        self.log.info("- Is able to sign and finalize when the wallet is unlocked.")
+        with WalletUnlock(encrypted_wallet, self.default_wallet_pass):
+            processed_finalized_psbt = encrypted_wallet.walletprocesspsbt(psbt=encrypted_wallet_psbt, finalize=True)
+        assert_equal(processed_finalized_psbt['complete'], True)
+        self.nodes[0].sendrawtransaction(processed_finalized_psbt['hex'])
+
+        # Clean up
+        encrypted_wallet.unloadwallet()
 
     def test_decodepsbt_musig2_input_output_types(self):
         self.log.info("Test decoding PSBT with MuSig2 per-input and per-output types")
@@ -598,6 +626,30 @@ class PSBTTest(BitcoinTestFramework):
                 (unknown_key_a, output_value_b)
             ))
 
+            if psbt_version == 0:
+                # The explicit PSBT_GLOBAL_VERSION=0 encoding is equivalent to omitting the
+                # version field, and both accepted v0 encodings can be merged.
+                implicit_v0_psbt = build_psbt(unknown_key_a, None, input_value_a, None)
+                explicit_v0_psbt = build_psbt(unknown_key_b, None, input_value_b, None)
+                explicit_v0_psbt.g.map[PSBT_GLOBAL_VERSION] = (0).to_bytes(4, "little")
+                combined_v0_versions = self.nodes[0].combinepsbt([implicit_v0_psbt.to_base64(), explicit_v0_psbt.to_base64()])
+                decoded = self.nodes[0].decodepsbt(combined_v0_versions)
+                assert_equal(decoded["psbt_version"], psbt_version)
+                assert_equal(decoded["inputs"][0]["unknown"], unknown_fields(
+                    (unknown_key_a, input_value_a),
+                    (unknown_key_b, input_value_b),
+                ))
+
+    def test_unknown_fields_passthrough(self):
+        self.log.info("Test that unknown values are just passed through")
+        unknown_type = b'\xf0'
+        unknown_key = unknown_type + bytes(range(1, 10))
+        unknown_value = bytes(range(1, 16))
+
+        unknown_psbt = self.create_psbt(inputs={unknown_key: unknown_value}).to_base64()
+        unknown_out = self.nodes[0].walletprocesspsbt(unknown_psbt)['psbt']
+        assert_equal(unknown_psbt, unknown_out)
+
     def test_sighash_mismatch(self):
         self.log.info("Test sighash type mismatches")
         self.nodes[0].createwallet("sighash_mismatch")
@@ -940,15 +992,6 @@ class PSBTTest(BitcoinTestFramework):
         psbtx = self.nodes[1].walletprocesspsbt(psbtx1)['psbt']
         assert_equal(psbtx1, psbtx)
 
-        # Node 0 should not be able to sign the transaction with the wallet is locked
-        self.nodes[0].encryptwallet("password")
-        assert_raises_rpc_error(-13, "Please enter the wallet passphrase with walletpassphrase first", self.nodes[0].walletprocesspsbt, psbtx)
-
-        # Node 0 should be able to process without signing though
-        unsigned_tx = self.nodes[0].walletprocesspsbt(psbtx, False)
-        assert_equal(unsigned_tx['complete'], False)
-
-        self.nodes[0].walletpassphrase(passphrase="password", timeout=1000000)
 
         # Sign the transaction but don't finalize
         processed_psbt = self.nodes[0].walletprocesspsbt(psbt=psbtx, finalize=False)
@@ -965,6 +1008,9 @@ class PSBTTest(BitcoinTestFramework):
         finalized_psbt_hex = processed_finalized_psbt['hex']
         assert_not_equal(signed_psbt, finalized_psbt)
         assert_equal(finalized_psbt_hex, finalized_hex)
+
+        # Test signing and finalizing when the wallet is encrypted
+        self.test_walletprocesspsbt_encrypted()
 
         # Manually selected inputs can be locked:
         assert_equal(len(self.nodes[0].listlockunspent()), 0)
@@ -1262,30 +1308,7 @@ class PSBTTest(BitcoinTestFramework):
         assert_raises_rpc_error(-4, "Insufficient funds", wunsafe.walletcreatefundedpsbt, [], [{self.nodes[0].getnewaddress(): 1}])
         wunsafe.walletcreatefundedpsbt([], [{self.nodes[0].getnewaddress(): 1}], 0, {"include_unsafe": True})
 
-        self.log.info("Test that unknown values are just passed through")
-        unknown_type = b'\xf0'
-        unknown_key = unknown_type + bytes(range(1, 10))
-        unknown_value = bytes(range(1, 16))
-
-        unknown_psbt = self.create_psbt(inputs={unknown_key: unknown_value}).to_base64()
-        unknown_out = self.nodes[0].walletprocesspsbt(unknown_psbt)['psbt']
-        assert_equal(unknown_psbt, unknown_out)
-
-        unknown_key2 = unknown_type + bytes(range(1, 9)) + bytes(11)
-        unknown_psbt2 = self.create_psbt(inputs={unknown_key2: unknown_value}).to_base64()
-        merged_unknown = self.nodes[0].combinepsbt([unknown_psbt, unknown_psbt2])
-        merged_unknown_psbt = PSBT.from_base64(merged_unknown)
-        assert_equal(merged_unknown_psbt.i[0].map[unknown_key], unknown_value)
-        assert_equal(merged_unknown_psbt.i[0].map[unknown_key2], unknown_value)
-
-        # The explicit PSBT_GLOBAL_VERSION=0 encoding is equivalent to omitting the
-        # version field, and both accepted v0 encodings can be merged.
-        explicit_v0_psbt = self.create_psbt(inputs={unknown_key2: unknown_value})
-        explicit_v0_psbt.g.map[PSBT_GLOBAL_VERSION] = (0).to_bytes(4, "little")
-        merged_v0_versions = self.nodes[0].combinepsbt([unknown_psbt, explicit_v0_psbt.to_base64()])
-        merged_v0_versions_psbt = PSBT.from_base64(merged_v0_versions)
-        assert_equal(merged_v0_versions_psbt.i[0].map[unknown_key], unknown_value)
-        assert_equal(merged_v0_versions_psbt.i[0].map[unknown_key2], unknown_value)
+        self.test_unknown_fields_passthrough()
 
         # BIP 174 Test Vectors
 

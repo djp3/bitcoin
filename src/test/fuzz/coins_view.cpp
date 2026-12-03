@@ -19,10 +19,10 @@
 #include <test/util/coins.h>
 #include <test/util/setup_common.h>
 #include <txdb.h>
+#include <util/check.h>
 #include <util/hasher.h>
 #include <util/threadpool.h>
 
-#include <cassert>
 #include <algorithm>
 #include <cstdint>
 #include <functional>
@@ -83,7 +83,7 @@ public:
 
 // Reuse a single global thread pool across fuzz iterations. Creating and destroying a pool every
 // iteration leaks memory, since iterations can run faster than the OS can tear down the threads.
-util::NotNull g_thread_pool{std::make_shared<ThreadPool>("view_fuzz")};
+auto g_thread_pool{util::MakeNotNullShared<ThreadPool>("view_fuzz")};
 
 void StartPoolIfNeeded()
 {

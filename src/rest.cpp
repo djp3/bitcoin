@@ -17,6 +17,7 @@
 #include <index/txindex.h>
 #include <node/blockstorage.h>
 #include <node/context.h>
+#include <node/indexes.h>
 #include <node/transaction.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -53,6 +54,7 @@
 #include <utility>
 #include <vector>
 
+using node::GetBlockFilterIndex;
 using node::GetTransaction;
 using node::NodeContext;
 using util::SplitString;
@@ -372,8 +374,12 @@ static bool rest_spent_txouts(const std::any& context, HTTPRequest* req, const s
     }
 
     CBlockUndo block_undo;
-    if (pblockindex->nHeight > 0 && !chainman->m_blockman.ReadBlockUndo(block_undo, *pblockindex)) {
-        return RESTERR(req, HTTP_NOT_FOUND, hashStr + " undo not available");
+    if (pblockindex->nHeight > 0) {
+        // Blocks that were never connected or have been pruned have no undo data.
+        const bool have_undo{WITH_LOCK(cs_main, return (pblockindex->nStatus & BLOCK_HAVE_UNDO) != 0)};
+        if (!have_undo || !chainman->m_blockman.ReadBlockUndo(block_undo, *pblockindex)) {
+            return RESTERR(req, HTTP_NOT_FOUND, hashStr + " undo not available");
+        }
     }
 
     switch (rf) {
@@ -464,7 +470,7 @@ static bool rest_block(const std::any& context,
             assert(block_part);
             return RESTERR(req, HTTP_BAD_REQUEST, strprintf("Bad block part offset/size %d/%d for %s", block_part->first, block_part->second, hashStr));
         } // no default case, so the compiler can warn about missing cases
-        assert(false);
+        AssertUnreachable();
     }
 
     switch (rf) {
@@ -573,7 +579,9 @@ static bool rest_filter_header(const std::any& context, HTTPRequest* req, const 
         return RESTERR(req, HTTP_BAD_REQUEST, "Unknown filtertype " + uri_parts[0]);
     }
 
-    BlockFilterIndex* index = GetBlockFilterIndex(filtertype);
+    NodeContext* node = GetNodeContext(context, req);
+    if (!node) return false;
+    BlockFilterIndex* index = GetBlockFilterIndex(*node, filtertype);
     if (!index) {
         return RESTERR(req, HTTP_BAD_REQUEST, "Index is not enabled for filtertype " + uri_parts[0]);
     }
@@ -681,7 +689,9 @@ static bool rest_block_filter(const std::any& context, HTTPRequest* req, const s
         return RESTERR(req, HTTP_BAD_REQUEST, "Unknown filtertype " + uri_parts[0]);
     }
 
-    BlockFilterIndex* index = GetBlockFilterIndex(filtertype);
+    NodeContext* node = GetNodeContext(context, req);
+    if (!node) return false;
+    BlockFilterIndex* index = GetBlockFilterIndex(*node, filtertype);
     if (!index) {
         return RESTERR(req, HTTP_BAD_REQUEST, "Index is not enabled for filtertype " + uri_parts[0]);
     }
@@ -893,14 +903,13 @@ static bool rest_tx(const std::any& context, HTTPRequest* req, const std::string
         return RESTERR(req, HTTP_BAD_REQUEST, "Invalid hash: " + hashStr);
     }
 
-    if (g_txindex) {
-        g_txindex->BlockUntilSyncedToCurrentChain();
-    }
-
     const NodeContext* const node = GetNodeContext(context, req);
     if (!node) return false;
+    if (node->txindex) {
+        node->txindex->BlockUntilSyncedToCurrentChain();
+    }
     uint256 hashBlock = uint256();
-    const CTransactionRef tx{GetTransaction(/*block_index=*/nullptr, node->mempool.get(), *hash,  node->chainman->m_blockman, hashBlock)};
+    const CTransactionRef tx{GetTransaction(/*block_index=*/nullptr, node->mempool.get(), node->txindex.get(), *hash,  node->chainman->m_blockman, hashBlock)};
     if (!tx) {
         return RESTERR(req, HTTP_NOT_FOUND, hashStr + " not found");
     }

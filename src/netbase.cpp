@@ -3,13 +3,14 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <bitcoin-build-config.h> // IWYU pragma: keep
+#include <bitcoin-build-config.h>
 
 #include <netbase.h>
 
 #include <compat/compat.h>
 #include <sync.h>
 #include <tinyformat.h>
+#include <util/check.h>
 #include <util/log.h>
 #include <util/sock.h>
 #include <util/strencodings.h>
@@ -121,10 +122,10 @@ std::string GetNetworkName(enum Network net)
     case NET_I2P: return "i2p";
     case NET_CJDNS: return "cjdns";
     case NET_INTERNAL: return "internal";
-    case NET_MAX: assert(false);
+    case NET_MAX: AssertUnreachable();
     } // no default case, so the compiler can warn about missing cases
 
-    assert(false);
+    AssertUnreachable();
 }
 
 std::vector<std::string> GetNetworkNames(bool append_unroutable)
@@ -576,8 +577,8 @@ std::unique_ptr<Sock> CreateSockOS(int domain, int type, int protocol)
 
 std::function<std::unique_ptr<Sock>(int, int, int)> CreateSock = CreateSockOS;
 
-template<typename... Args>
-static void LogConnectFailure(bool manual_connection, util::ConstevalFormatString<sizeof...(Args)> fmt, const Args&... args)
+template <typename... Args>
+static void LogConnectFailure(bool manual_connection, util::log::FormatString<sizeof...(Args)> fmt, const Args&... args)
 {
     std::string error_message = tfm::format(fmt, args...);
     if (manual_connection) {
@@ -603,7 +604,7 @@ static bool ConnectToSocket(const Sock& sock,
             // Connection didn't actually fail, but is being established
             // asynchronously. Thus, use async I/O api (select/poll)
             // synchronously to check for successful connection with a timeout.
-            const Sock::Event requested = Sock::RecvEvent | Sock::SendEvent;
+            const Sock::Event requested = Sock::RecvEvent | Sock::SendEvent | Sock::ErrorEvent;
             Sock::Event occurred;
             if (!sock.Wait(timeout, requested, &occurred)) {
                 LogDebug(BCLog::NET, "wait for connect to %s failed: %s",

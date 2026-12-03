@@ -3,7 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <bitcoin-build-config.h> // IWYU pragma: keep
+#include <bitcoin-build-config.h>
 
 #include <chainparamsbase.h>
 #include <clientversion.h>
@@ -25,6 +25,7 @@
 #include <tinyformat.h>
 #include <univalue.h>
 #include <util/chaintype.h>
+#include <util/check.h>
 #include <util/exception.h>
 #include <util/sock.h>
 #include <util/strencodings.h>
@@ -441,7 +442,7 @@ private:
         case ChainType::MAIN:
             return "";
         }
-        assert(false);
+        AssertUnreachable();
     }
     std::string PingTimeToString(double seconds) const
     {
@@ -912,8 +913,9 @@ bool HTTPClient::SendRequest(std::string_view request)
             return false;
         }
 
+        // The wait either timed out or the socket reported an error without becoming writable.
         if (!(event & Sock::SendEvent)) {
-            continue;
+            return false;
         }
 
         ssize_t sent = m_socket->Send(request.data(), request.size(), MSG_NOSIGNAL);

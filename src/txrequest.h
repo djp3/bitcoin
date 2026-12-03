@@ -8,6 +8,7 @@
 #include <primitives/transaction.h>
 #include <net.h>
 #include <uint256.h>
+#include <util/not_null.h>
 
 #include <chrono>
 #include <cstdint>
@@ -100,7 +101,7 @@
 class TxRequestTracker {
     // Avoid littering this header file with implementation details.
     class Impl;
-    const std::unique_ptr<Impl> m_impl;
+    const util::NotNullUniquePtr<Impl> m_impl;
 
 public:
     //! Construct a TxRequestTracker.
@@ -180,7 +181,7 @@ public:
      *  provided peer and txhash, nothing happens.
      *
      * It should be called whenever a transaction or NOTFOUND was received from a peer. When the transaction is
-     * not needed entirely anymore, ForgetTxhash should be called instead of, or in addition to, this call.
+     * not needed entirely anymore, ForgetTxHash should be called instead of, or in addition to, this call.
      */
     void ReceivedResponse(NodeId peer, const uint256& txhash);
 

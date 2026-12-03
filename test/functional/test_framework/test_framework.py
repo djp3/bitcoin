@@ -45,6 +45,8 @@ from .util import (
     JSONRPCException,
 )
 
+from .wallet_util import WalletUnlock
+
 
 class TestStatus(Enum):
     PASSED = 1
@@ -115,6 +117,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         self.bind_to_localhost_only = True
         self.parse_args(test_file)
         self.default_wallet_name = "default_wallet"
+        self.default_wallet_pass = "regtest_coin$"
         self.wallet_data_filename = "wallet.dat"
         # Optional list of wallet names that can be set in set_test_params to
         # create and import keys to. If unset, default is len(nodes) *
@@ -400,18 +403,23 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 assert_equal(chain_info["blocks"], 200)
                 assert_equal(chain_info["initialblockdownload"], False)
 
-    def import_deterministic_coinbase_privkeys(self):
+    def import_deterministic_coinbase_privkeys(self, encrypted=False):
         for i in range(self.num_nodes):
-            self.init_wallet(node=i)
+            self.init_wallet(node=i, encrypted=encrypted)
 
-    def init_wallet(self, *, node):
+    def init_wallet(self, *, node, encrypted=False):
         """Refer to the self.wallet_names docstring on how to use this"""
         wallet_name = self.default_wallet_name if self.wallet_names is None else self.wallet_names[node] if node < len(self.wallet_names) else False
         if wallet_name is not False:
             n = self.nodes[node]
-            if wallet_name is not None:
+            if encrypted:
+                n.createwallet(wallet_name=wallet_name, load_on_startup=True, passphrase=self.default_wallet_pass)
+                w = n.get_wallet_rpc(wallet_name)
+                with WalletUnlock(w, self.default_wallet_pass):
+                    wallet_importprivkey(n.get_wallet_rpc(wallet_name), n.get_deterministic_priv_key().key, 0, label="coinbase")
+            else:
                 n.createwallet(wallet_name=wallet_name, load_on_startup=True)
-            wallet_importprivkey(n.get_wallet_rpc(wallet_name), n.get_deterministic_priv_key().key, 0, label="coinbase")
+                wallet_importprivkey(n.get_wallet_rpc(wallet_name), n.get_deterministic_priv_key().key, 0, label="coinbase")
 
     def run_test(self):
         """Tests must override this method to define test logic"""
@@ -495,18 +503,18 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 # adjust conf for pre 17
                 test_node_i.replace_in_config([('[regtest]', '')])
 
-    def start_node(self, i, *args, **kwargs):
+    def start_node(self, i, *args, wait_for_full_init=True, **kwargs):
         """Start a bitcoind"""
 
         node = self.nodes[i]
 
         node.start(*args, **kwargs)
-        node.wait_for_rpc_connection()
+        node.wait_for_rpc_connection(wait_for_full_init=wait_for_full_init)
 
         if self.options.coveragedir is not None:
             coverage.write_all_rpc_commands(self.options.coveragedir, node._rpc)
 
-    def start_nodes(self, extra_args=None, *args, **kwargs):
+    def start_nodes(self, extra_args=None, *args, wait_for_full_init=True, **kwargs):
         """Start multiple bitcoinds"""
 
         if extra_args is None:
@@ -515,7 +523,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         for i, node in enumerate(self.nodes):
             node.start(extra_args[i], *args, **kwargs)
         for node in self.nodes:
-            node.wait_for_rpc_connection()
+            node.wait_for_rpc_connection(wait_for_full_init=wait_for_full_init)
 
         if self.options.coveragedir is not None:
             for node in self.nodes:
@@ -556,16 +564,16 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 node.stderr.close()
                 node.running = False
 
-    def restart_node(self, i, extra_args=None, clear_addrman=False, *, expected_stderr=''):
+    def restart_node(self, i, extra_args=None, clear_addrman=False, *, expected_stderr='', wait_for_full_init=True):
         """Stop and start a test node"""
         self.stop_node(i, expected_stderr=expected_stderr)
         if clear_addrman:
             peers_dat = self.nodes[i].chain_path / "peers.dat"
             os.remove(peers_dat)
             with self.nodes[i].assert_debug_log(expected_msgs=[f'Creating peers.dat because the file was not found ("{peers_dat}")']):
-                self.start_node(i, extra_args)
+                self.start_node(i, extra_args, wait_for_full_init=wait_for_full_init)
         else:
-            self.start_node(i, extra_args)
+            self.start_node(i, extra_args, wait_for_full_init=wait_for_full_init)
 
     def wait_for_node_exit(self, i, timeout):
         self.nodes[i].process.wait(timeout)
@@ -708,8 +716,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         """
         rpc_connections = nodes or self.nodes
         timeout = int(timeout * self.options.timeout_factor)
-        stop_time = time.time() + timeout
-        while time.time() <= stop_time:
+        stop_time = time.monotonic() + timeout
+        while time.monotonic() <= stop_time:
             best_hash = [x.getbestblockhash() for x in rpc_connections]
             if best_hash.count(best_hash[0]) == len(rpc_connections):
                 return
@@ -728,8 +736,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         """
         rpc_connections = nodes or self.nodes
         timeout = int(timeout * self.options.timeout_factor)
-        stop_time = time.time() + timeout
-        while time.time() <= stop_time:
+        stop_time = time.monotonic() + timeout
+        while time.monotonic() <= stop_time:
             pool = [set(r.getrawmempool()) for r in rpc_connections]
             if pool.count(pool[0]) == len(rpc_connections):
                 if flush_scheduler:
@@ -744,9 +752,17 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             "".join("\n  {!r}".format(m) for m in pool),
         ))
 
+    def wait_for_index_sync(self, nodes=None, **kwargs):
+        """Wait for every enabled index to reach each node's chain tip."""
+        nodes = nodes or self.nodes
+
+        for node in nodes:
+            node.wait_for_index_sync(**kwargs)
+
     def sync_all(self, nodes=None):
         self.sync_blocks(nodes)
         self.sync_mempools(nodes)
+        self.wait_for_index_sync(nodes)
 
     def wait_until(self, test_function, *, timeout=60, check_interval=0.05):
         return wait_until_helper_internal(test_function, timeout=timeout, timeout_factor=self.options.timeout_factor, check_interval=check_interval)
@@ -1178,6 +1194,10 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
     def is_gui_compiled(self):
         """Checks whether the GUI was compiled."""
         return self.config.getboolean("components", "BUILD_GUI")
+
+    def is_qt_vcpkg(self):
+        """Checks whether Qt was built with vcpkg (VCPKG_TARGET_TRIPLET is set)."""
+        return bool(self.config.get("components", "VCPKG_TARGET_TRIPLET"))
 
     def has_blockfile(self, node, filenum: str):
         return (node.blocks_path/ f"blk{filenum}.dat").is_file()

@@ -314,6 +314,13 @@ std::optional<PackageToValidate> TxDownloadManagerImpl::Find1P1CPackage(const CT
     // of children that replace each other, this helps us accept the highest feerate (probably the
     // most recent) one efficiently.
     for (const auto& child : cpfp_candidates_same_peer) {
+        // The orphan is left in the orphanage when it enters the mempool other than through peer
+        // relay (e.g. by RPC), or when a version with a different witness enters. Either way it
+        // cannot enter the mempool.
+        if (m_mempool.exists(child->GetHash())) {
+            m_orphanage->EraseTx(child->GetWitnessHash());
+            continue;
+        }
         Package maybe_cpfp_package{ptx, child};
         if (!RecentRejectsReconsiderableFilter().contains(GetPackageHash(maybe_cpfp_package)) &&
             !RecentRejectsFilter().contains(child->GetHash().ToUint256())) {
@@ -355,7 +362,8 @@ node::RejectedTxTodo TxDownloadManagerImpl::MempoolRejectedTx(const CTransaction
     const CTransaction& tx{*ptx};
     // Results returned to caller
     // Whether we should call AddToCompactExtraTransactions at the end
-    bool add_extra_compact_tx{first_time_failure};
+    // Consensus-invalid transactions cannot help reconstruct a valid block.
+    bool add_extra_compact_tx{first_time_failure && state.GetResult() != TxValidationResult::TX_CONSENSUS};
     // Hashes to pass to AddKnownTx later
     std::vector<Txid> unique_parents;
     // Populated if failure is reconsiderable and eligible package is found.

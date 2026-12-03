@@ -450,12 +450,12 @@ I ReadVarInt(Stream& is)
     while(true) {
         unsigned char chData = ser_readdata8(is);
         if (n > (std::numeric_limits<I>::max() >> 7)) {
-           throw std::ios_base::failure("ReadVarInt(): size too large");
+           throw std::ios_base::failure("VarInt exceeds destination range");
         }
         n = (n << 7) | (chData & 0x7F);
         if (chData & 0x80) {
             if (n == std::numeric_limits<I>::max()) {
-                throw std::ios_base::failure("ReadVarInt(): size too large");
+                throw std::ios_base::failure("VarInt increment exceeds destination range");
             }
             n++;
         } else {
@@ -1105,7 +1105,7 @@ struct ActionUnserialize {
  * object of type SizeComputer, which only records the number of bytes written
  * to it.
  *
- * If your Serialize or SerializationOp method has non-trivial overhead for
+ * If your Serialize or SerializationOps method has non-trivial overhead for
  * serialization, it may be worthwhile to implement a specialized version for
  * SizeComputer, which uses the s.seek() method to record bytes that would
  * be written instead.

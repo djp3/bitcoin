@@ -3,9 +3,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <consensus/amount.h>
 #include <policy/feerate.h>
+
+#include <consensus/amount.h>
 #include <tinyformat.h>
+#include <util/check.h>
 
 #include <cstdlib>
 
@@ -18,13 +20,17 @@ CFeeRate::CFeeRate(const CAmount& nFeePaid, int32_t virtual_bytes)
     }
 }
 
+CAmount CFeeRate::GetFeePerK() const
+{
+    if (m_feerate.IsEmpty()) { return CAmount(0); }
+    return CAmount(m_feerate.EvaluateFeeDown(1000));
+}
+
 CAmount CFeeRate::GetFee(int32_t virtual_bytes) const
 {
     Assume(virtual_bytes >= 0);
     if (m_feerate.IsEmpty()) { return CAmount(0);}
-    CAmount nFee = CAmount(m_feerate.EvaluateFeeUp(virtual_bytes));
-    if (nFee == 0 && virtual_bytes != 0 && m_feerate.fee < 0) return CAmount(-1);
-    return nFee;
+    return CAmount{m_feerate.EvaluateFeeUp(virtual_bytes)};
 }
 
 std::string CFeeRate::ToString(FeeRateFormat fee_rate_format) const
@@ -41,5 +47,5 @@ std::string CFeeRate::ToString(FeeRateFormat fee_rate_format) const
     case FeeRateFormat::BTC_KVB: return format_feerate(feerate_per_kvb, COIN, /*decimals=*/8, CURRENCY_UNIT, "kvB");
     case FeeRateFormat::SAT_VB: return format_feerate(feerate_per_kvb, 1000, /*decimals=*/3, CURRENCY_ATOM, "vB");
     } // no default case, so the compiler can warn about missing cases
-    assert(false);
+    AssertUnreachable();
 }

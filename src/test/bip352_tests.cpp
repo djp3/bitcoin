@@ -14,6 +14,7 @@
 #include <script/solver.h>
 #include <test/data/bip352_send_and_receive_vectors.json.h>
 
+#include <test/util/common.h>
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
@@ -57,10 +58,10 @@ BOOST_AUTO_TEST_CASE(bip352_send_and_receive_test_vectors)
                 const auto& script_sig_bytes = ParseHex(input["scriptSig"].get_str());
                 CScript script_sig = CScript(script_sig_bytes.begin(), script_sig_bytes.end());
                 CTxIn txin{outpoint, script_sig};
-                // read the field txWitness as a stream and write txWitness >> witness.stack;
+                // Deserialize the txinwitness field into txin.scriptWitness.
                 const auto witness_str = ParseHex(input["txinwitness"].get_str());
                 if (!witness_str.empty()) {
-                    SpanReader(witness_str) >> txin.scriptWitness.stack;
+                    SpanReader(witness_str) >> txin.scriptWitness;
                 }
 
                 // check if this is a silent payments input by trying to extract the public key
@@ -134,10 +135,10 @@ BOOST_AUTO_TEST_CASE(bip352_send_and_receive_test_vectors)
                 const auto& script_sig_bytes = ParseHex(input["scriptSig"].get_str());
                 CScript script_sig = CScript(script_sig_bytes.begin(), script_sig_bytes.end());
                 CTxIn txin{outpoint, script_sig};
-                // read the field txWitness as a stream and write txWitness >> witness.stack;
+                // Deserialize the txinwitness field into txin.scriptWitness.
                 const auto witness_str = ParseHex(input["txinwitness"].get_str());
                 if (!witness_str.empty()) {
-                    SpanReader(witness_str) >> txin.scriptWitness.stack;
+                    SpanReader(witness_str) >> txin.scriptWitness;
                 }
                 vin.push_back(txin);
                 coins[outpoint] = Coin{CTxOut{{}, spk}, 0, false};
@@ -232,8 +233,7 @@ BOOST_AUTO_TEST_CASE(bip352_skips_transactions_spending_unknown_segwit_versions)
     COutPoint unknown_segwit_outpoint{Txid::FromHex("0000000000000000000000000000000000000000000000000000000000000002").value(), 0};
 
     CTxIn eligible_input{eligible_outpoint};
-    eligible_input.scriptWitness.stack.emplace_back(64, 0);
-    eligible_input.scriptWitness.stack.emplace_back(pubkey.begin(), pubkey.end());
+    eligible_input.scriptWitness = CScriptWitness{{std::vector<unsigned char>(64, 0), ToByteVector(pubkey)}};
 
     std::map<COutPoint, Coin> coins;
     coins[eligible_outpoint] = Coin{CTxOut{{}, GetScriptForDestination(WitnessV0KeyHash{pubkey})}, 0, false};
@@ -258,8 +258,7 @@ BOOST_AUTO_TEST_CASE(bip352_scan_skips_invalid_taproot_outputs)
 
     CTxIn txin{outpoint};
     const CPubKey sender_pubkey{sender_key.GetPubKey()};
-    txin.scriptWitness.stack.emplace_back();
-    txin.scriptWitness.stack.emplace_back(sender_pubkey.begin(), sender_pubkey.end());
+    txin.scriptWitness = CScriptWitness{{{}, ToByteVector(sender_pubkey)}};
 
     std::map<COutPoint, Coin> coins;
     coins[outpoint] = Coin{CTxOut{{}, GetScriptForDestination(WitnessV0KeyHash{sender_pubkey})}, 0, false};
@@ -274,7 +273,7 @@ BOOST_AUTO_TEST_CASE(bip352_scan_skips_invalid_taproot_outputs)
     const auto found_outputs = receiver.Scan(*prevouts_summary, output_pub_keys);
     BOOST_REQUIRE(found_outputs.has_value());
     BOOST_REQUIRE_EQUAL(found_outputs->size(), 1);
-    BOOST_CHECK(found_outputs->front().output == expected_output);
+    BOOST_CHECK_EQUAL(found_outputs->front().output, expected_output);
 }
 
 BOOST_AUTO_TEST_CASE(bip352_p2pkh_pubkey_extraction_with_checksig_in_scriptsig)
@@ -309,7 +308,7 @@ BOOST_AUTO_TEST_CASE(bip352_p2pkh_pubkey_extraction_with_checksig_in_scriptsig)
 
     const auto extracted_pubkey = GetPubKeyFromInput(txin, spk);
     BOOST_REQUIRE(extracted_pubkey.has_value());
-    BOOST_CHECK(std::get<CPubKey>(*extracted_pubkey) == pubkey);
+    BOOST_CHECK_EQUAL(std::get<CPubKey>(*extracted_pubkey), pubkey);
 }
 
 BOOST_AUTO_TEST_CASE(bip352_label_serialize_roundtrip)

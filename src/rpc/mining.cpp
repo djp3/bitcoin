@@ -3,7 +3,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <bitcoin-build-config.h> // IWYU pragma: keep
+#include <bitcoin-build-config.h>
 
 #include <rpc/register.h> // IWYU pragma: associated
 
@@ -195,8 +195,7 @@ static UniValue generateBlocks(ChainstateManager& chainman, node::BlockTemplateM
 {
     UniValue blockHashes(UniValue::VARR);
     while (nGenerate > 0 && !chainman.m_interrupt) {
-        std::unique_ptr<node::CBlockTemplate> block_template{block_template_manager.CreateNewTemplate({.coinbase_output_script = coinbase_output_script})};
-        CHECK_NONFATAL(block_template);
+        auto block_template{block_template_manager.CreateNewTemplate({.coinbase_output_script = coinbase_output_script})};
 
         std::shared_ptr<const CBlock> block_out;
         if (!GenerateBlock(chainman, CBlock{block_template->block}, nMaxTries, block_out, /*process_new_block=*/true)) {
@@ -313,8 +312,8 @@ static RPCMethod generatetoaddress()
                 },
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
 {
-    const int num_blocks{request.params[0].getInt<int>()};
-    const uint64_t max_tries{request.params[2].isNull() ? DEFAULT_MAX_TRIES : request.params[2].getInt<int>()};
+    const int num_blocks{self.Arg<int>("nblocks")};
+    const uint64_t max_tries{self.Arg<uint64_t>("maxtries")};
 
     CTxDestination destination = DecodeDestination(request.params[1].get_str());
     if (!IsValidDestination(destination)) {
@@ -400,15 +399,14 @@ static RPCMethod generateblock()
         }
     }
 
-    const bool process_new_block{request.params[2].isNull() ? true : request.params[2].get_bool()};
+    const bool process_new_block{self.Arg<bool>("submit")};
     CBlock block;
 
     ChainstateManager& chainman = EnsureChainman(node);
     {
         LOCK(chainman.GetMutex());
         {
-            std::unique_ptr<node::CBlockTemplate> block_template{block_template_manager.CreateNewTemplate({.use_mempool = false, .coinbase_output_script = coinbase_output_script})};
-            CHECK_NONFATAL(block_template);
+            auto block_template{block_template_manager.CreateNewTemplate({.use_mempool = false, .coinbase_output_script = coinbase_output_script})};
 
             block = block_template->block;
         }
@@ -806,7 +804,7 @@ static RPCMethod getblocktemplate()
         }
     }
 
-    static unsigned int nTransactionsUpdatedLast;
+    static uint32_t nTransactionsUpdatedLast;
     const CTxMemPool& mempool = EnsureMemPool(node);
 
     WAIT_LOCK(cs_main, cs_main_lock);
@@ -829,7 +827,7 @@ static RPCMethod getblocktemplate()
          * The longpollid is assumed to be a tip hash if it has the right format.
          */
         uint256 hashWatchedChain;
-        unsigned int nTransactionsUpdatedLastLP;
+        uint32_t nTransactionsUpdatedLastLP;
 
         if (lpval.isStr())
         {
@@ -839,7 +837,7 @@ static RPCMethod getblocktemplate()
             // Assume the longpollid is a block hash. If it's not then we return
             // early below.
             hashWatchedChain = ParseHashV(lpstr.substr(0, 64), "longpollid");
-            nTransactionsUpdatedLastLP = LocaleIndependentAtoi<int64_t>(lpstr.substr(64));
+            nTransactionsUpdatedLastLP = static_cast<uint32_t>(LocaleIndependentAtoi<int64_t>(lpstr.substr(64)));
         }
         else
         {

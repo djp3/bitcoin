@@ -7,25 +7,18 @@
 #define BITCOIN_NET_H
 
 #include <bip324.h>
-#include <chainparams.h>
-#include <common/bloom.h>
-#include <compat/compat.h>
-#include <consensus/amount.h>
 #include <crypto/siphash.h>
 #include <hash.h>
 #include <i2p.h>
-#include <kernel/messagestartchars.h>
 #include <net_permissions.h>
+#include <net_types.h>
 #include <netaddress.h>
 #include <netbase.h>
-#include <netgroup.h>
 #include <node/connection_types.h>
 #include <node/protocol_version.h>
-#include <policy/feerate.h>
 #include <protocol.h>
 #include <random.h>
 #include <semaphore_grant.h>
-#include <span.h>
 #include <streams.h>
 #include <sync.h>
 #include <uint256.h>
@@ -33,9 +26,13 @@
 #include <util/not_null.h>
 #include <util/sock.h>
 #include <util/threadinterrupt.h>
+#include <util/time.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -44,16 +41,23 @@
 #include <memory>
 #include <optional>
 #include <queue>
+#include <semaphore>
+#include <span>
+#include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 class AddrMan;
 class BanMan;
 class CChainParams;
+class CKey;
 class CNode;
 class CScheduler;
+class NetGroupManager;
 struct bilingual_str;
 
 /** Time after which to disconnect, after waiting for a ping response (or inactivity). */
@@ -105,8 +109,6 @@ inline constexpr size_t DEFAULT_MAXSENDBUFFER    = 1 * 1000;
 
 inline constexpr bool DEFAULT_V2_TRANSPORT{true};
 
-typedef int64_t NodeId;
-
 struct AddedNodeParams {
     std::string m_added_node;
     bool m_use_v2transport;
@@ -119,7 +121,6 @@ struct AddedNodeInfo {
     bool fInbound;
 };
 
-class CNodeStats;
 class CClientUIInterface;
 
 struct CSerializedNetMsg {
@@ -526,12 +527,12 @@ private:
          *
          * A packet is received, and decrypted/verified. If that succeeds, the state becomes
          * APP_READY and the decrypted contents is kept in m_recv_decode_buffer until it is
-         * retrieved as a message by GetMessage(). */
+         * retrieved as a message by GetReceivedMessage(). */
         APP,
 
-        /** Nothing (an application packet is available for GetMessage()).
+        /** Nothing (an application packet is available for GetReceivedMessage()).
          *
-         * Nothing can be received in this state. When the message is retrieved by GetMessage,
+         * Nothing can be received in this state. When the message is retrieved by GetReceivedMessage,
          * the state becomes APP again. */
         APP_READY,
 
@@ -793,7 +794,7 @@ public:
                 return false;
         } // no default case, so the compiler can warn about missing cases
 
-        assert(false);
+        AssertUnreachable();
     }
 
     bool IsFullOutboundConn() const {
@@ -818,7 +819,7 @@ public:
                 return true;
         } // no default case, so the compiler can warn about missing cases
 
-        assert(false);
+        AssertUnreachable();
     }
 
     bool IsBlockOnlyConn() const {
@@ -862,7 +863,7 @@ public:
                 return true;
         } // no default case, so the compiler can warn about missing cases
 
-        assert(false);
+        AssertUnreachable();
     }
 
     /**
@@ -1390,7 +1391,7 @@ public:
     uint32_t GetMappedAS(const CNetAddr& addr) const;
     void GetNodeStats(std::vector<CNodeStats>& vstats) const EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
     bool DisconnectNode(std::string_view node) EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
-    bool DisconnectNode(const CSubNet& subnet, bool disconnect_private_broadcast = true) EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
+    bool DisconnectNode(const CSubNet& subnet) EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
     bool DisconnectNode(const CNetAddr& addr) EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
     bool DisconnectNode(NodeId id) EXCLUSIVE_LOCKS_REQUIRED(!m_nodes_mutex);
 
@@ -1822,7 +1823,7 @@ private:
     bool m_capture_messages{false};
 
     /**
-     * Mutex protecting m_i2p_sam_sessions.
+     * Mutex protecting m_unused_i2p_sessions.
      */
     Mutex m_unused_i2p_sessions_mutex;
 

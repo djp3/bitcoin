@@ -8,6 +8,7 @@
 #include <arith_uint256.h>
 #include <chain.h>
 #include <consensus/params.h>
+#include <kernel/chainparams.h>
 #include <net.h>
 #include <primitives/block.h>
 #include <uint256.h>
@@ -217,7 +218,6 @@ private:
     /** Return a set of headers that satisfy our proof-of-work threshold */
     std::vector<CBlockHeader> PopHeadersReadyForAcceptance();
 
-private:
     /** NodeId of the peer (used for log messages) **/
     const NodeId m_id;
 

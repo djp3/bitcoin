@@ -1,5 +1,4 @@
 (define-module (toolchains)
-  #:use-module (gnu packages)
   #:use-module (gnu packages base)
   #:use-module (gnu packages cross-base)
   #:use-module (gnu packages gcc)
@@ -7,23 +6,17 @@
   #:use-module (gnu packages mingw)
   #:use-module (guix build-system trivial)
   #:use-module (guix download)
-  #:use-module (guix gexp)
+  #:use-module ((guix gexp) #:select (gexp local-file))
   #:use-module (guix git-download)
   #:use-module (guix packages)
   #:use-module ((guix utils) #:select (substitute-keyword-arguments))
   #:export (building-on
             glibc-2.31
+            linux-base-gcc-minimal
             make-bitcoin-cross-toolchain
             make-mingw-pthreads-cross-toolchain))
 
-(define-syntax-rule (search-our-patches file-name ...)
-  "Return the list of absolute file names corresponding to each
-FILE-NAME found in ./patches relative to the current file."
-  (parameterize
-      ((%patch-path (list (string-append (dirname (current-filename)) "/patches"))))
-    (list (search-patch file-name) ...)))
-
-(define building-on (string-append "--build=" (list-ref (string-split (%current-system) #\-) 0) "-guix-linux-gnu"))
+(define (building-on) (string-append "--build=" (list-ref (string-split (%current-system) #\-) 0) "-guix-linux-gnu"))
 
 (define (base-binutils target)
   (package
@@ -101,7 +94,8 @@ chain for " target " development."))
 
 (define base-gcc
   (package-with-extra-patches gcc-14
-    (search-our-patches "gcc-remap-guix-store.patch" "gcc-ssa-generation.patch")))
+    (list (local-file "patches/gcc-remap-guix-store.patch")
+          (local-file "patches/gcc-ssa-generation.patch"))))
 
 (define base-linux-kernel-headers linux-libre-headers-6.1)
 
@@ -121,11 +115,11 @@ desirable for building Bitcoin Core release binaries."
 
 (define (binutils-mingw-patches binutils)
   (package-with-extra-patches binutils
-    (search-our-patches "binutils-unaligned-default.patch")))
+    (list (local-file "patches/binutils-unaligned-default.patch"))))
 
 (define (winpthreads-patches mingw-w64-x86_64-winpthreads)
   (package-with-extra-patches mingw-w64-x86_64-winpthreads
-    (search-our-patches "winpthreads-remap-guix-store.patch")))
+    (list (local-file "patches/winpthreads-remap-guix-store.patch"))))
 
 (define (mingw-force-ucrt mingw)
   (package
@@ -200,11 +194,12 @@ chain for " target " development."))
                   "--disable-gcov"
                   "--disable-libgomp"
                   "--disable-libsanitizer"
+                  "--disable-libstdcxx-filesystem-ts"
                   "--disable-lto"
                   "--disable-nls"
-                  #$building-on)))))))
+                  #$(building-on))))))))
 
-(define linux-base-gcc
+(define* (make-linux-base-gcc #:key (minimal? #f))
   (package
     (inherit base-gcc)
     (arguments
@@ -223,10 +218,14 @@ chain for " target " development."))
                   "--disable-libgomp"
                   "--disable-libquadmath"
                   "--disable-libsanitizer"
+                  "--disable-libstdcxx-filesystem-ts"
                   "--disable-lto"
                   "--disable-nls"
                   "--disable-tm-clone-registry"
-                  #$building-on)))
+                  #$@(if minimal? (list "--enable-clocale=generic"
+                                        "--disable-wchar_t"
+                                        "--with-libstdcxx-zoneinfo=no") '())
+                  #$(building-on))))
         ((#:phases phases)
           #~(modify-phases #$phases
             ;; Given a XGCC package, return a modified package that replace each instance of
@@ -238,6 +237,10 @@ chain for " target " development."))
                                               "^gnu-user.*\\.h$"))
                  (("-rpath=") "-rpath-link="))
                #t))))))))
+
+(define linux-base-gcc-minimal (make-linux-base-gcc #:minimal? #t))
+;; GUI build
+(define linux-base-gcc (make-linux-base-gcc #:minimal? #f))
 
 (define glibc-2.31
   (let ((commit "28eb5caf895ced5d895cb02757e109004a2d33e5"))
@@ -253,8 +256,8 @@ chain for " target " development."))
               (sha256
                (base32
                 "07arjrc1smqy8wrhg38apr1s9ji7xv1rpzdapk4k2ps2n07irp58"))
-              (patches (search-our-patches "glibc-guix-prefix.patch"
-                                           "glibc-riscv-jumptarget.patch"))))
+              (patches (list (local-file "patches/glibc-guix-prefix.patch")
+                             (local-file "patches/glibc-riscv-jumptarget.patch")))))
     (arguments
       (substitute-keyword-arguments (package-arguments glibc)
         ((#:configure-flags flags)
@@ -267,7 +270,7 @@ chain for " target " development."))
                   "--disable-profile",
                   "--disable-timezone-tools",
                   "--disable-werror",
-                  building-on)))
+                  (building-on))))
     ((#:phases phases)
         `(modify-phases ,phases
            (add-before 'configure 'set-etc-rpc-installation-directory
