@@ -17,6 +17,12 @@ BRANCH="djp3_local"
 # Extra arguments for verify-commits.py, e.g. (--clean-merge 30) to bound the
 # clean-merge check to recent merges. Empty = the script's defaults (checks everything).
 VERIFY_COMMITS_ARGS=()
+# Homebrew packages the build needs. They are installed if missing and upgraded every run.
+PACKAGES=(cmake boost pkg-config libevent lld llvm qt qrencode zeromq graphviz capnp)
+# Where brew-verify.py keeps extracted bottles between runs (matched by upstream's /*build* ignore rule).
+BREW_VERIFY_DIR="build-brew-verify"
+# 1 = also verify every installed runtime dependency of PACKAGES (what the self-contained bundle ships). 0 = PACKAGES only.
+BREW_VERIFY_DEPS=1
 
 # --- Helper Functions ---
 function info() {
@@ -42,13 +48,14 @@ function check_brew_installed() {
 }
 
 function install_dependencies() {
-  info "Installing dependencies..."
-  local packages=(cmake boost pkg-config libevent lld llvm qt qrencode zeromq graphviz capnp)
+  info "Updating Homebrew"
+  brew update || { error "brew update failed."; exit 1; }
 
-  local total=${#packages[@]}
+  info "Installing dependencies..."
+  local total=${#PACKAGES[@]}
   local count=1
 
-  for pkg in "${packages[@]}"; do
+  for pkg in "${PACKAGES[@]}"; do
     if ! brew ls --versions "$pkg" >/dev/null; then
       info "* Installing $pkg... ($count/$total)"
       brew install "$pkg"
@@ -57,6 +64,9 @@ function install_dependencies() {
     fi
     count=$((count + 1))
   done
+
+  info "Upgrading dependencies to the current Homebrew bottles"
+  brew upgrade "${PACKAGES[@]}" || { error "brew upgrade failed."; exit 1; }
 }
 
 function clean_old_build() {
@@ -167,14 +177,24 @@ function verify_upstream() {
   info "$BRANCH contains the verified origin/master"
 }
 
+# --- Verify the installed Homebrew kegs against the bottles Homebrew published ---
+function verify_brew() {
+  local deps_flag=()
+  [ "$BREW_VERIFY_DEPS" = "1" ] && deps_flag=(--deps)
+  info "Verifying Homebrew kegs against their published bottles (${BREW_VERIFY_DEPS:+with dependencies, }this takes a few minutes)"
+  python3 -I "$PROJECT_DIR/contrib/djp3/brew-verify.py" "${deps_flag[@]}" "$PROJECT_DIR/$BREW_VERIFY_DIR" "${PACKAGES[@]}" \
+    || { error "Homebrew integrity check failed; see the lines marked ATTENTION or ERROR above."; exit 1; }
+}
+
 # --- Main Execution ---
 pushd . >/dev/null
 
 check_brew_installed
 cd "$PROJECT_DIR"
 
-verify_upstream || { error "Upstream verification failed. $APP_DEST left untouched."; exit 1; }
 install_dependencies
+verify_upstream || { error "Upstream verification failed. $APP_DEST left untouched."; exit 1; }
+verify_brew     || { error "Homebrew verification failed. $APP_DEST left untouched."; exit 1; }
 clean_old_build
 configure_build || { error "CMake configure failed. See $PROJECT_DIR/$CMAKE_LOG. $APP_DEST left untouched."; exit 1; }
 build_project   || { error "Build failed. $APP_DEST left untouched."; exit 1; }
