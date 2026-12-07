@@ -11,7 +11,7 @@ PROJECT_DIR="${0:A:h:h:h}"
 BUILD_DIR="build"
 CMAKE_LOG="cmake.conf.djp3"
 CORES=$(sysctl -n hw.ncpu)
-APP_SOURCE="build/Bitcoin-Qt.app"
+APP_SOURCE="build/dist/Bitcoin-Qt.app"   # self-contained bundle from the deploy target
 APP_DEST="/Applications/Bitcoin-Qt.app"
 
 # --- Helper Functions ---
