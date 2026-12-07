@@ -117,6 +117,10 @@ function test_project() {
 function package_project() {
   info "Packaging project (if deploy target is available)"
   if cmake --build "$BUILD_DIR" --target help | grep "deploy" >/dev/null; then
+    # The bundle executable and the zip are custom-command outputs with no file
+    # dependency on the freshly built bitcoin-qt, so CMake never refreshes them
+    # once they exist. Remove them so the deploy step rebuilds from this build.
+    rm -rf "$BUILD_DIR/Bitcoin-Qt.app/Contents/MacOS" "$BUILD_DIR/dist" "$BUILD_DIR/bitcoin-macos-app.zip"
     cmake --build "$BUILD_DIR" --target deploy
   else
     warn "No 'deploy' target found. Skipping packaging step."
@@ -132,15 +136,25 @@ function install_package() {
     exit 1
   fi
 
-  echo "[INFO] Installing Bitcoin-Qt.app to /Applications..."
+  # The bundle must carry the binary this run just built, not a stale one.
+  local built_version bundle_version
+  built_version=$("$BUILD_DIR/bin/bitcoin-qt" -version | head -1)
+  bundle_version=$("$app_exe" -version | head -1)
+  if [ "$built_version" != "$bundle_version" ]; then
+    error "Bundle reports '$bundle_version' but this build produced '$built_version'; refusing to install a stale bundle. $APP_DEST left untouched."
+    exit 1
+  fi
+
+  echo "[INFO] Installing Bitcoin-Qt.app to $APP_DEST..."
 
   if [ -d "$APP_DEST" ]; then
       echo "[INFO] Removing existing version from /Applications"
       rm -rf "$APP_DEST"
   fi
 
-  mv "$APP_SOURCE" "$APP_DEST"
-  echo "[SUCCESS] Bitcoin-Qt.app installed to /Applications"
+  # Copy rather than move so the deploy outputs stay intact for CMake and for inspection.
+  ditto "$APP_SOURCE" "$APP_DEST"
+  echo "[SUCCESS] $bundle_version installed to $APP_DEST"
 }
 
 # --- Fetch upstream, verify its signed-merge chain, and require it merged ---
