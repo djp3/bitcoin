@@ -1,6 +1,6 @@
 #!/bin/zsh
 
-echo "Don't forget to get new updates from git"
+echo "This script fetches and verifies origin/master but never merges it; merge it into djp3_local yourself first."
 
 set -euo pipefail
 
@@ -13,6 +13,10 @@ CMAKE_LOG="cmake.conf.djp3"
 CORES=$(sysctl -n hw.ncpu)
 APP_SOURCE="build/dist/Bitcoin-Qt.app"   # self-contained bundle from the deploy target
 APP_DEST="/Applications/Bitcoin-Qt.app"
+BRANCH="djp3_local"
+# Extra arguments for verify-commits.py, e.g. (--clean-merge 30) to bound the
+# clean-merge check to recent merges. Empty = the script's defaults (checks everything).
+VERIFY_COMMITS_ARGS=()
 
 # --- Helper Functions ---
 function info() {
@@ -129,12 +133,47 @@ function install_package() {
   echo "[SUCCESS] Bitcoin-Qt.app installed to /Applications"
 }
 
+# --- Fetch upstream, verify its signed-merge chain, and require it merged ---
+function verify_upstream() {
+  info "Fetching origin"
+  git fetch origin || { error "git fetch origin failed."; exit 1; }
+
+  info "Checking that the maintainer keys in contrib/verify-commits/trusted-keys are in your keyring"
+  local missing=0
+  for fpr in $(cat contrib/verify-commits/trusted-keys); do
+    if ! gpg --list-keys "$fpr" >/dev/null 2>&1; then
+      error "Missing PGP key $fpr. Import it with: curl -fsS https://keys.openpgp.org/vks/v1/by-fingerprint/$fpr | gpg --import"
+      missing=1
+    fi
+  done
+  [ "$missing" -eq 0 ] || exit 1
+
+  info "Verifying origin/master with verify-commits.py (walks every merge back to the trusted root; this takes a while)"
+  ./contrib/verify-commits/verify-commits.py "${VERIFY_COMMITS_ARGS[@]}" origin/master \
+    || { error "verify-commits.py rejected origin/master. Do not merge or build it until this is understood."; exit 1; }
+
+  local current
+  current=$(git branch --show-current)
+  if [ "$current" != "$BRANCH" ]; then
+    error "Checked-out branch is '$current', expected '$BRANCH'."
+    exit 1
+  fi
+  if ! git merge-base --is-ancestor origin/master "$BRANCH"; then
+    local behind
+    behind=$(git rev-list --count "$BRANCH..origin/master")
+    error "$BRANCH has not merged the verified origin/master ($behind upstream commits missing). Run: git merge origin/master"
+    exit 1
+  fi
+  info "$BRANCH contains the verified origin/master"
+}
+
 # --- Main Execution ---
 pushd . >/dev/null
 
 check_brew_installed
 cd "$PROJECT_DIR"
 
+verify_upstream || { error "Upstream verification failed. $APP_DEST left untouched."; exit 1; }
 install_dependencies
 clean_old_build
 configure_build || { error "CMake configure failed. See $PROJECT_DIR/$CMAKE_LOG. $APP_DEST left untouched."; exit 1; }
