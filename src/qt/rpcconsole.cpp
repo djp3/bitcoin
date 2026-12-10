@@ -95,7 +95,7 @@ public:
     explicit RPCExecutor(interfaces::Node& node) : m_node(node) {}
 
 public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
-    void request(const QString &command, const QString& wallet_name);
+    void request(const QString &command, const std::optional<QString>& wallet_name);
 
 Q_SIGNALS:
     void reply(int category, const QString &command);
@@ -141,7 +141,7 @@ public:
  * @param[out]   pstrFilteredOut  Command line, filtered to remove any sensitive data
  */
 
-bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strResult, const std::string &strCommand, const bool fExecute, std::string * const pstrFilteredOut, const QString& wallet_name)
+bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strResult, const std::string &strCommand, const bool fExecute, std::string * const pstrFilteredOut, const std::optional<QString>& wallet_name)
 {
     std::vector< std::vector<std::string> > stack;
     stack.emplace_back();
@@ -301,8 +301,10 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
                             UniValue params = RPCConvertValues(stack.back()[0], std::vector<std::string>(stack.back().begin() + 1, stack.back().end()));
                             std::string method = stack.back()[0];
                             std::string uri;
-                            if (!wallet_name.isEmpty()) {
-                                QByteArray encodedName = QUrl::toPercentEncoding(wallet_name);
+                            // The default wallet's name is the empty string, so the
+                            // URI must be set whenever a wallet is selected at all.
+                            if (wallet_name) {
+                                QByteArray encodedName = QUrl::toPercentEncoding(*wallet_name);
                                 uri = "/wallet/"+std::string(encodedName.constData(), encodedName.length());
                             }
                             assert(node);
@@ -386,7 +388,7 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
     }
 }
 
-void RPCExecutor::request(const QString &command, const QString& wallet_name)
+void RPCExecutor::request(const QString &command, const std::optional<QString>& wallet_name)
 {
     try
     {
@@ -1030,13 +1032,13 @@ void RPCConsole::on_lineEdit_returnPressed()
 
     ui->lineEdit->clear();
 
-    QString in_use_wallet_name;
+    std::optional<QString> in_use_wallet_name;
 #ifdef ENABLE_WALLET
     WalletModel* wallet_model = ui->WalletSelector->currentData().value<WalletModel*>();
-    in_use_wallet_name = wallet_model ? wallet_model->getWalletName() : QString();
+    if (wallet_model) in_use_wallet_name = wallet_model->getWalletName();
     if (m_last_wallet_model != wallet_model) {
         if (wallet_model) {
-            message(CMD_REQUEST, tr("Executing command using \"%1\" wallet").arg(wallet_model->getWalletName()));
+            message(CMD_REQUEST, tr("Executing command using \"%1\" wallet").arg(wallet_model->getDisplayName()));
         } else {
             message(CMD_REQUEST, tr("Executing command without any wallet"));
         }
