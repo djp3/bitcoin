@@ -19,13 +19,17 @@
 #include <qt/receivecoinsdialog.h>
 #include <qt/receiverequestdialog.h>
 #include <qt/recentrequeststablemodel.h>
+#include <qt/rpcconsole.h>
 #include <qt/sendcoinsdialog.h>
 #include <qt/sendcoinsentry.h>
 #include <qt/transactiontablemodel.h>
 #include <qt/transactionview.h>
 #include <qt/walletmodel.h>
+#include <rpc/protocol.h>
+#include <rpc/server.h>
 #include <script/solver.h>
 #include <test/util/setup_common.h>
+#include <univalue.h>
 #include <validation.h>
 #include <wallet/test/util.h>
 #include <wallet/scan.h>
@@ -33,6 +37,7 @@
 
 #include <chrono>
 #include <memory>
+#include <optional>
 
 #include <QAbstractButton>
 #include <QAction>
@@ -50,6 +55,7 @@
 using wallet::AddWallet;
 using wallet::CWallet;
 using wallet::CreateMockableWalletDatabase;
+using wallet::GetWallets;
 using wallet::RemoveWallet;
 using wallet::WALLET_FLAG_DESCRIPTORS;
 using wallet::WALLET_FLAG_DISABLE_PRIVATE_KEYS;
@@ -433,6 +439,63 @@ void TestGUIWatchOnly(interfaces::Node& node, TestChain100Setup& test)
     QCOMPARE(psbt->GetVersion(), 0);
 }
 
+//! The console routes a command through the /wallet/<name> URI of the selected
+//! wallet. The default wallet's name is the empty string, and it must still be
+//! routed: otherwise the node cannot choose once several wallets are loaded.
+void TestConsoleDefaultWallet(interfaces::Node& node)
+{
+    const auto make_wallet = [&node](const std::string& name) {
+        std::shared_ptr<CWallet> wallet = std::make_shared<CWallet>(node.context()->chain.get(), name, CreateMockableWalletDatabase());
+        LOCK(wallet->cs_wallet);
+        wallet->SetWalletFlag(WALLET_FLAG_DESCRIPTORS);
+        wallet->SetupDescriptorScriptPubKeyMans();
+        const CBlockIndex* tip = WITH_LOCK(node.context()->chainman->GetMutex(), return node.context()->chainman->ActiveChain().Tip());
+        wallet->SetLastBlockProcessed(tip->nHeight, tip->GetBlockHash());
+        return wallet;
+    };
+    // Run a console command line and describe the outcome in one string.
+    const auto run = [&node](const std::string& command, const std::optional<QString>& wallet_name) -> std::string {
+        std::string result;
+        try {
+            if (!RPCConsole::RPCExecuteCommandLine(node, result, command, nullptr, wallet_name)) return "parse error";
+            return "ok:" + result;
+        } catch (const UniValue& e) {
+            return "rpc error " + e["code"].write() + ": " + e["message"].write();
+        } catch (const std::exception& e) {
+            return std::string{"exception: "} + e.what();
+        }
+    };
+
+    // The test node registers no wallet RPCs on its own, and the RPC table
+    // refuses commands until the server is marked warmed up.
+    node.walletLoader().registerRpcs();
+    SetRPCWarmupFinished();
+
+    const std::shared_ptr<CWallet> default_wallet = make_wallet("");
+    const std::shared_ptr<CWallet> other_wallet = make_wallet("other");
+    WalletContext& context = *node.walletLoader().context();
+    const bool added_default = AddWallet(context, default_wallet);
+    const bool added_other = AddWallet(context, other_wallet);
+    const size_t loaded = GetWallets(context).size();
+
+    const std::string no_wallet = run("getwalletinfo", std::nullopt);
+    const std::string via_default = run("getwalletinfo()[walletname]", QString{});
+    const std::string via_other = run("getwalletinfo()[walletname]", QString{"other"});
+
+    // Unregister before asserting so a failure cannot leave wallets behind.
+    RemoveWallet(context, other_wallet, /*load_on_start=*/std::nullopt);
+    RemoveWallet(context, default_wallet, /*load_on_start=*/std::nullopt);
+
+    QVERIFY(added_default);
+    QVERIFY(added_other);
+    QCOMPARE(loaded, size_t{2});
+    // With no wallet selected the node cannot choose between the two.
+    QVERIFY2(no_wallet.starts_with("rpc error " + std::to_string(RPC_WALLET_NOT_SPECIFIED) + ":"), no_wallet.c_str());
+    // Selecting the default wallet, whose name is empty, must reach it.
+    QVERIFY2(via_default == "ok:", via_default.c_str());
+    QVERIFY2(via_other == "ok:other", via_other.c_str());
+}
+
 void TestGUI(interfaces::Node& node)
 {
     // Set up wallet and chain with 105 blocks (5 mature blocks for spending).
@@ -451,6 +514,9 @@ void TestGUI(interfaces::Node& node)
     // Legacy watch-only wallet test
     // Verify PSBT creation.
     TestGUIWatchOnly(node, test);
+
+    // Console routing to the unnamed default wallet.
+    TestConsoleDefaultWallet(node);
 }
 
 } // namespace
