@@ -95,7 +95,7 @@ public:
     explicit RPCExecutor(interfaces::Node& node) : m_node(node) {}
 
 public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
-    void request(const QString &command, const std::optional<QString>& wallet_name);
+    void request(const QString& command, const std::optional<QString>& wallet_name);
 
 Q_SIGNALS:
     void reply(int category, const QString &command);
@@ -139,9 +139,12 @@ public:
  * @param[in]    strCommand  Command line to split
  * @param[in]    fExecute    set true if you want the command to be executed
  * @param[out]   pstrFilteredOut  Command line, filtered to remove any sensitive data
+ * @param[in]    wallet_name  Wallet to route the command to via the /wallet/<name> URI.
+ *                            std::nullopt sends the command with no wallet endpoint; an
+ *                            empty string selects the unnamed default wallet.
  */
 
-bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strResult, const std::string &strCommand, const bool fExecute, std::string * const pstrFilteredOut, const std::optional<QString>& wallet_name)
+bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string& strResult, const std::string& strCommand, const bool fExecute, std::string* const pstrFilteredOut, const std::optional<QString>& wallet_name)
 {
     std::vector< std::vector<std::string> > stack;
     stack.emplace_back();
@@ -301,8 +304,9 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
                             UniValue params = RPCConvertValues(stack.back()[0], std::vector<std::string>(stack.back().begin() + 1, stack.back().end()));
                             std::string method = stack.back()[0];
                             std::string uri;
-                            // The default wallet's name is the empty string, so the
-                            // URI must be set whenever a wallet is selected at all.
+
+                            // The default wallet's name is the empty string and is
+                            // valid whereas null is not
                             if (wallet_name) {
                                 QByteArray encodedName = QUrl::toPercentEncoding(*wallet_name);
                                 uri = "/wallet/"+std::string(encodedName.constData(), encodedName.length());
@@ -388,7 +392,7 @@ bool RPCConsole::RPCParseCommandLine(interfaces::Node* node, std::string &strRes
     }
 }
 
-void RPCExecutor::request(const QString &command, const std::optional<QString>& wallet_name)
+void RPCExecutor::request(const QString& command, const std::optional<QString>& wallet_name)
 {
     try
     {
